@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, data, useFetcher, useRevalidator } from "react-router";
 import { PhotonOrderCard } from "~/components/PhotonEmbed";
 import { Badge, Section, StatusPill, btnGhost, btnPrimary } from "~/components/ui";
-import { intakeById } from "~/data/intakes";
+import { intakeById, intakeName } from "~/data/intakes";
 import { getCase, resetCase } from "~/lib/db.server";
 import { acknowledge, chooseOption, choosePatient, confirmSent, liveCase, processCase, skipItem } from "~/lib/pipeline.server";
 import { recordGaps, requiredAcks } from "~/lib/review";
@@ -23,7 +23,7 @@ export async function loader({ params }: Route.LoaderArgs) {
     intake,
     status: live ? ("processing" as const) : row.status,
     data: d,
-    title: p ? `${p.firstName} ${p.lastName}` : intake.id,
+    title: p ? `${p.firstName} ${p.lastName}` : intakeName(intake),
     photon: { clientId: process.env.VITE_PHOTON_APP_CLIENT_ID!, organization: process.env.PHOTON_ORG_ID || undefined },
   };
 }
@@ -81,7 +81,7 @@ export default function Case({ loaderData }: Route.ComponentProps) {
       <header className="mt-2 mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">
-            {ex ? `${ex.patient.firstName} ${ex.patient.lastName}` : intake.id}
+            {ex ? `${ex.patient.firstName} ${ex.patient.lastName}` : intakeName(intake)}
           </h1>
           {ex && (
             <p className="text-sm text-slate-600">

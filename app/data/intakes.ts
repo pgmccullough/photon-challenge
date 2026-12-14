@@ -106,3 +106,6 @@ Conditions: (left blank)`,
 ];
 
 export const intakeById = (id: string) => INTAKES.find((i) => i.id === id);
+
+/** The name the patient typed on the form, for display before the agent has read it. */
+export const intakeName = (i: Intake) => i.text.match(/Name:\s*(.+)/)?.[1]?.trim() ?? i.id;

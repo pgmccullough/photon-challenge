@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Form, Link, useFetcher, useRevalidator } from "react-router";
 import { PhotonSignInHandler } from "~/components/PhotonEmbed";
 import { StatusPill, btnGhost, btnPrimary } from "~/components/ui";
-import { INTAKES } from "~/data/intakes";
+import { INTAKES, intakeName } from "~/data/intakes";
 import { listCases, resetAll, resetCase } from "~/lib/db.server";
 import { processCase } from "~/lib/pipeline.server";
 import { outstandingAcks } from "~/lib/review";
@@ -20,7 +20,7 @@ export async function loader() {
       const d = row.data;
       const name = d.extraction
         ? `${d.extraction.patient.firstName} ${d.extraction.patient.lastName}`
-        : (i.text.match(/Name:\s*(.+)/)?.[1] ?? i.id);
+        : intakeName(i);
       return {
         id: i.id,
         name,
@@ -111,17 +111,12 @@ export default function Queue({ loaderData }: Route.ComponentProps) {
 function Row({ item: i }: { item: Route.ComponentProps["loaderData"]["items"][number] }) {
   const fetcher = useFetcher();
   const busy = fetcher.state !== "idle";
-  const open = i.status !== "new" && i.status !== "processing";
   return (
     <tr className="align-top">
       <td className="px-4 py-3">
-        {open ? (
-          <Link to={`/cases/${i.id}`} className="font-medium text-slate-900 hover:underline">
-            {i.name}
-          </Link>
-        ) : (
-          <span className="font-medium text-slate-900">{i.name}</span>
-        )}
+        <Link to={`/cases/${i.id}`} className="font-medium text-slate-900 hover:underline">
+          {i.name}
+        </Link>
         <div className="text-xs text-slate-500">
           {new Date(i.submittedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
         </div>
@@ -152,16 +147,9 @@ function Row({ item: i }: { item: Route.ComponentProps["loaderData"]["items"][nu
       <td className="px-4 py-3 text-right">
         <fetcher.Form method="post" className="inline-flex gap-2">
           <input type="hidden" name="id" value={i.id} />
-          {i.status === "new" && (
-            <button name="intent" value="run" disabled={busy} className={btnPrimary}>
-              Run agent
-            </button>
-          )}
-          {open && (
-            <Link to={`/cases/${i.id}`} className={btnPrimary}>
-              Review
-            </Link>
-          )}
+          <Link to={`/cases/${i.id}`} className={btnPrimary}>
+            {i.status === "new" ? "Open" : i.status === "processing" ? "Watch" : "Review"}
+          </Link>
           {i.status !== "new" && i.status !== "processing" && (
             <button name="intent" value="reset" disabled={busy} className={btnGhost}>
               Reset
