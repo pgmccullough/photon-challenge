@@ -1,0 +1,460 @@
+import { useState } from "react";
+import { Link, data, useFetcher } from "react-router";
+import { PhotonOrderCard } from "~/components/PhotonEmbed";
+import { Badge, Section, StatusPill, btnGhost, btnPrimary } from "~/components/ui";
+import { intakeById } from "~/data/intakes";
+import { getCase } from "~/lib/db.server";
+import { acknowledge, chooseOption, choosePatient, confirmSent, skipItem } from "~/lib/pipeline.server";
+import { recordGaps, requiredAcks } from "~/lib/review";
+import type { CaseData, RecordItem } from "~/lib/types";
+import type { Route } from "./+types/case";
+
+export const meta = ({ loaderData }: Route.MetaArgs) => [{ title: `${loaderData?.title ?? "Case"} · Photon challenge` }];
+
+export async function loader({ params }: Route.LoaderArgs) {
+  const intake = intakeById(params.intakeId);
+  const row = await getCase(params.intakeId);
+  if (!intake || !row) throw data("Not found", { status: 404 });
+  const p = row.data.extraction?.patient;
+  return {
+    intake,
+    status: row.status,
+    data: row.data,
+    title: p ? `${p.firstName} ${p.lastName}` : intake.id,
+    photon: { clientId: process.env.VITE_PHOTON_APP_CLIENT_ID!, organization: process.env.PHOTON_ORG_ID || undefined },
+  };
+}
+
+export async function action({ request, params }: Route.ActionArgs) {
+  const f = await request.formData();
+  const id = params.intakeId;
+  const s = (k: string) => String(f.get(k) ?? "");
+  switch (f.get("intent")) {
+    case "choose":
+      await chooseOption(id, s("key"), s("value"));
+      break;
+    case "skip":
+      await skipItem(id, s("key"));
+      break;
+    case "ack":
+      await acknowledge(id, s("alertKey"));
+      break;
+    case "patient":
+      await choosePatient(id, s("value"));
+      break;
+    case "sent":
+      await confirmSent(id);
+      break;
+  }
+  return null;
+}
+
+export default function Case({ loaderData }: Route.ComponentProps) {
+  const { intake, status, data: d, photon } = loaderData;
+  const [hoverQuote, setHoverQuote] = useState<string | null>(null);
+  const ex = d.extraction;
+  const acks = requiredAcks(d);
+  const outstanding = acks.filter((a) => !d.acknowledged.includes(a.key));
+  const pendingChoices = d.record.filter((r) => r.status === "needs_choice");
+
+  return (
+    <main className="mx-auto max-w-7xl px-6 py-8">
+      <Link to="/" className="text-sm text-slate-500 hover:text-slate-800">
+        ← Queue
+      </Link>
+      <header className="mt-2 mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">
+            {ex ? `${ex.patient.firstName} ${ex.patient.lastName}` : intake.id}
+          </h1>
+          {ex && (
+            <p className="text-sm text-slate-600">
+              {age(ex.patient.dateOfBirth)} y · {ex.patient.sex.toLowerCase()} · DOB {ex.patient.dateOfBirth} ·{" "}
+              {ex.patient.phone} · {intake.visitType}
+            </p>
+          )}
+          {ex && <p className="mt-1 text-sm text-slate-800">{ex.chiefComplaint}</p>}
+        </div>
+        <div className="flex items-center gap-3">
+          {d.patientId && <code className="text-xs text-slate-500">{d.patientId}</code>}
+          <StatusPill status={status} />
+        </div>
+      </header>
+
+      {d.error && (
+        <div className="mb-6 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{d.error}</div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <aside className="lg:sticky lg:top-6 lg:self-start">
+          <Section title="Patient's intake" aside={<span className="text-xs text-slate-400">hover a fact to find its source</span>}>
+            <IntakeText text={intake.text} quotes={collectQuotes(d)} active={hoverQuote} />
+          </Section>
+        </aside>
+
+        <div className="space-y-6" onMouseLeave={() => setHoverQuote(null)}>
+          {d.patientCandidates && <PatientChoice candidates={d.patientCandidates} />}
+
+          {ex && (
+            <Section title="Agent flags">
+              {ex.flags.length === 0 && <p className="text-sm text-slate-500">None.</p>}
+              <ul className="space-y-2">
+                {ex.flags.map((f, i) => (
+                  <li
+                    key={i}
+                    onMouseEnter={() => setHoverQuote(f.quote)}
+                    className="flex items-start justify-between gap-4 rounded-lg border border-slate-100 p-3"
+                  >
+                    <div className="flex gap-2 text-sm">
+                      <Badge tone={f.severity === "stop" ? "red" : f.severity === "caution" ? "amber" : "slate"}>
+                        {f.severity.toUpperCase()}
+                      </Badge>
+                      <span className="text-slate-800">{f.text}</span>
+                    </div>
+                    {f.severity !== "info" && <AckButton alertKey={`flag:${i}`} done={d.acknowledged.includes(`flag:${i}`)} />}
+                  </li>
+                ))}
+              </ul>
+              {ex.questionsForClinician.length > 0 && (
+                <div className="mt-4 text-sm">
+                  <p className="font-medium text-slate-700">You may want to ask the patient:</p>
+                  <ul className="mt-1 list-disc pl-5 text-slate-600">
+                    {ex.questionsForClinician.map((q, i) => (
+                      <li key={i}>{q}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Section>
+          )}
+
+          {ex && (
+            <Section
+              title="Patient record in Photon"
+              aside={
+                d.listStatus && (
+                  <span className="text-xs text-slate-500">
+                    allergies {fmt(d.listStatus.allergies)} · meds {fmt(d.listStatus.medications)} · dx{" "}
+                    {fmt(d.listStatus.diagnoses)}
+                  </span>
+                )
+              }
+            >
+              <p className="mb-3 text-xs text-slate-500">
+                Screening only checks what is on file. The agent sends what the patient wrote; Photon matches it to its
+                catalog and never guesses. Exact matches are recorded automatically; anything else waits for you.
+              </p>
+              {recordGaps(d).map((g) => (
+                <div key={g.list} className="mb-3 flex items-start justify-between gap-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  <span>{g.text}</span>
+                  <AckButton alertKey={`gap:${g.list}`} done={d.acknowledged.includes(`gap:${g.list}`)} />
+                </div>
+              ))}
+              <ItemList items={d.record.filter((r) => r.kind !== "treatment")} onHover={setHoverQuote} />
+              {ex.allergiesStatus === "none_reported" && (
+                <p className="mt-2 text-xs text-slate-500">Patient reported no known drug allergies; recorded as such.</p>
+              )}
+            </Section>
+          )}
+
+          {ex && (
+            <Section title="Proposed prescriptions">
+              <div className="space-y-4">
+                {ex.proposed.map((p) => {
+                  const item = d.record.find((r) => r.key === `treatment:${p.key}`);
+                  const draft = d.drafts.find((x) => x.key === p.key);
+                  return (
+                    <div key={p.key} className="rounded-lg border border-slate-200 p-4" onMouseEnter={() => setHoverQuote(p.quote)}>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <h3 className="font-semibold text-slate-900">
+                          {draft?.name ?? `${p.drug} ${p.strength} ${p.form}`}
+                        </h3>
+                        {draft ? (
+                          <code className="text-xs text-slate-500">{draft.rxId} · draft</code>
+                        ) : (
+                          <Badge tone="indigo">agent proposal</Badge>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm text-slate-800">{p.instructions}</p>
+                      <p className="text-xs text-slate-500">
+                        Dispense {p.quantity} {p.unit} · {p.daysSupply} days · {p.refills} refills · for {p.indication}
+                      </p>
+                      <p className="mt-2 text-sm text-slate-600">
+                        <span className="font-medium text-slate-700">Why: </span>
+                        {p.rationale}
+                      </p>
+                      {item && item.status !== "applied" && (
+                        <div className="mt-3">
+                          <ItemList items={[item]} onHover={setHoverQuote} />
+                        </div>
+                      )}
+                      {draft && (
+                        <div className="mt-3 space-y-2">
+                          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                            Photon screening ({draft.alerts.length})
+                          </p>
+                          {(draft.advisories ?? []).map((a, i) => (
+                            <div key={i} className="flex items-start justify-between gap-4 rounded-lg border-2 border-rose-300 bg-rose-50 p-3 text-sm">
+                              <div>
+                                <p className="font-semibold text-rose-800">Photon did not complete a safety check on this draft</p>
+                                <p className="text-rose-800">Photon: “{a}”</p>
+                                <p className="mt-1 text-xs text-rose-700">
+                                  The empty alert list below is not a clean result. Check interactions yourself; the agent's
+                                  flags above are not a substitute for screening.
+                                </p>
+                              </div>
+                              <AckButton alertKey={`advisory:${p.key}:${i}`} done={d.acknowledged.includes(`advisory:${p.key}:${i}`)} />
+                            </div>
+                          ))}
+                          {draft.alerts.length === 0 && !(draft.advisories ?? []).length && (
+                            <p className="text-sm text-slate-500">No alerts against what is on file.</p>
+                          )}
+                          {draft.alerts.map((a, i) => (
+                            <AlertRow key={i} alert={a} alertKey={`alert:${p.key}:${i}`} done={d.acknowledged.includes(`alert:${p.key}:${i}`)} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {d.orderAlerts.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Order-level interactions</p>
+                    {d.orderAlerts.map((a, i) => (
+                      <AlertRow key={i} alert={a} alertKey={`order:${i}`} done={d.acknowledged.includes(`order:${i}`)} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Section>
+          )}
+
+          <Section title="Sign and send">
+            {status === "sent" ? (
+              <p className="text-sm text-slate-700">
+                Sent. Photon texted the patient a link to choose a pharmacy. Order <code>{d.orderId}</code>.
+              </p>
+            ) : pendingChoices.length > 0 ? (
+              <p className="text-sm text-slate-600">
+                Confirm {pendingChoices.length} catalog match(es) above. Prescriptions are drafted only once the record is
+                complete, so screening sees it.
+              </p>
+            ) : !d.orderId ? (
+              <p className="text-sm text-slate-600">No draft order yet.</p>
+            ) : outstanding.length > 0 ? (
+              <div className="text-sm text-slate-700">
+                <p>Acknowledge each of these before signing ({acks.length - outstanding.length} of {acks.length} done):</p>
+                <ul className="mt-2 list-disc pl-5 text-slate-600">
+                  {outstanding.map((a) => (
+                    <li key={a.key}>{a.label}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <SignPanel orderId={d.orderId} photon={photon} />
+            )}
+          </Section>
+
+          <Section title="Activity">
+            <ol className="space-y-1 text-xs">
+              {d.log.map((l, i) => (
+                <li key={i} className="flex gap-3">
+                  <span className="w-16 shrink-0 text-slate-400">
+                    {new Date(l.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
+                  </span>
+                  <span className="w-16 shrink-0 font-medium text-slate-500">{l.actor}</span>
+                  <span className="text-slate-700">{l.text}</span>
+                </li>
+              ))}
+            </ol>
+          </Section>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function SignPanel({ orderId, photon }: { orderId: string; photon: { clientId: string; organization?: string } }) {
+  const fetcher = useFetcher();
+  return (
+    <div>
+      <p className="mb-3 text-sm text-slate-600">
+        Everything is acknowledged. Review each prescription in Prescribe, click <b>Add</b> to sign it, then send. Only a
+        signed-in prescriber can sign; the agent never can.
+      </p>
+      <div className="rounded-lg border border-slate-200 p-4">
+        <PhotonOrderCard
+          config={photon}
+          orderId={orderId}
+          onSent={() => fetcher.submit({ intent: "sent" }, { method: "post" })}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ItemList({ items, onHover }: { items: RecordItem[]; onHover: (q: string) => void }) {
+  if (!items.length) return <p className="text-sm text-slate-500">Nothing to record.</p>;
+  return (
+    <ul className="divide-y divide-slate-100">
+      {items.map((item) => (
+        <li key={item.key} className="py-3" onMouseEnter={() => onHover(item.quote)}>
+          <RecordRow item={item} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RecordRow({ item }: { item: RecordItem }) {
+  const fetcher = useFetcher();
+  const busy = fetcher.state !== "idle";
+  const [picked, setPicked] = useState(item.recommendation?.value ?? "");
+  return (
+    <div className="text-sm">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <span className="w-20 shrink-0 text-xs uppercase tracking-wide text-slate-400">{item.kind}</span>
+          <span className="text-slate-900">“{item.label}”</span>
+          {item.resolved && item.resolved.displayName !== item.label && (
+            <span className="text-slate-500">→ {item.resolved.displayName}</span>
+          )}
+        </div>
+        {item.status === "applied" &&
+          (item.resolved?.by === "agent-code" ? (
+            <Badge tone="amber">Recorded · agent's ICD-10 code, check it</Badge>
+          ) : (
+            <Badge tone="green">{item.resolved?.by === "clinician" ? "Recorded · you confirmed" : "Recorded · exact match"}</Badge>
+          ))}
+        {item.status === "rejected" && <Badge tone="red">Not recorded</Badge>}
+        {item.status === "skipped" && <Badge tone="slate">Left out</Badge>}
+        {item.status === "needs_choice" && <Badge tone="amber">Needs your choice</Badge>}
+      </div>
+      {item.status === "rejected" && item.photonReason && (
+        <p className="mt-1 pl-22 text-xs text-rose-700">Photon: {item.photonReason}</p>
+      )}
+      {item.status === "needs_choice" && (
+        <fetcher.Form method="post" className="mt-2 rounded-lg bg-slate-50 p-3">
+          <input type="hidden" name="key" value={item.key} />
+          {item.photonReason && <p className="mb-2 text-xs text-slate-500">Photon: {item.photonReason}</p>}
+          {item.recommendation ? (
+            <p className="mb-2 text-xs text-indigo-800">
+              <b>Agent suggests</b> {item.options?.find((o) => o.value === item.recommendation!.value)?.displayName}:{" "}
+              {item.recommendation.why}
+            </p>
+          ) : (
+            <p className="mb-2 text-xs text-slate-500">The agent found no option that fits. Choose one, or leave it out.</p>
+          )}
+          <div className="max-h-48 space-y-1 overflow-y-auto">
+            {item.options?.map((o) => (
+              <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 hover:bg-white">
+                <input type="radio" name="value" value={o.value} checked={picked === o.value} onChange={() => setPicked(o.value)} />
+                <span className="text-slate-800">{o.displayName}</span>
+                {o.matchType === "EXACT_NAME_MATCH" && <Badge tone="slate">exact name</Badge>}
+                {item.recommendation?.value === o.value && <Badge tone="indigo">suggested</Badge>}
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button name="intent" value="choose" disabled={busy || !picked} className={btnPrimary}>
+              {busy ? "Saving…" : "Confirm"}
+            </button>
+            <button name="intent" value="skip" disabled={busy} className={btnGhost}>
+              Leave out
+            </button>
+          </div>
+        </fetcher.Form>
+      )}
+    </div>
+  );
+}
+
+function AlertRow({ alert, alertKey, done }: { alert: { severity: string; type: string; description: string }; alertKey: string; done: boolean }) {
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-lg border border-rose-100 bg-rose-50/60 p-3 text-sm">
+      <div className="flex gap-2">
+        <Badge tone={alert.severity === "MAJOR" ? "red" : alert.severity === "MODERATE" ? "amber" : "slate"}>
+          {alert.severity} · {alert.type}
+        </Badge>
+        <span className="text-slate-800">{alert.description}</span>
+      </div>
+      <AckButton alertKey={alertKey} done={done} />
+    </div>
+  );
+}
+
+function AckButton({ alertKey, done }: { alertKey: string; done: boolean }) {
+  const fetcher = useFetcher();
+  if (done || fetcher.state !== "idle") return <span className="shrink-0 text-xs font-medium text-emerald-700">✓ Acknowledged</span>;
+  return (
+    <fetcher.Form method="post" className="shrink-0">
+      <input type="hidden" name="alertKey" value={alertKey} />
+      <button name="intent" value="ack" className={btnGhost}>
+        Acknowledge
+      </button>
+    </fetcher.Form>
+  );
+}
+
+function PatientChoice({ candidates }: { candidates: { displayName: string; value: string }[] }) {
+  const fetcher = useFetcher();
+  return (
+    <Section title="Which patient is this?">
+      <p className="mb-3 text-sm text-slate-600">
+        Photon found existing patients who could match and won't guess. Pick one; the agent continues from there.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {candidates.map((c) => (
+          <fetcher.Form method="post" key={c.value}>
+            <input type="hidden" name="value" value={c.value} />
+            <button name="intent" value="patient" className={btnGhost}>
+              {c.displayName}
+            </button>
+          </fetcher.Form>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+function IntakeText({ text, quotes, active }: { text: string; quotes: string[]; active: string | null }) {
+  // Mark every span the agent quoted; the one under the pointer is highlighted strongly.
+  const marks: { start: number; end: number; quote: string }[] = [];
+  const lower = text.toLowerCase();
+  for (const q of quotes) {
+    const i = lower.indexOf(q.toLowerCase());
+    if (i >= 0 && !marks.some((m) => i < m.end && i + q.length > m.start)) marks.push({ start: i, end: i + q.length, quote: q });
+  }
+  marks.sort((a, b) => a.start - b.start);
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  marks.forEach((m, k) => {
+    parts.push(text.slice(at, m.start));
+    const on = active && active.toLowerCase() === m.quote.toLowerCase();
+    parts.push(
+      <mark key={k} className={on ? "rounded bg-amber-300 text-slate-900" : "rounded bg-indigo-50 text-slate-900"}>
+        {text.slice(m.start, m.end)}
+      </mark>,
+    );
+    at = m.end;
+  });
+  parts.push(text.slice(at));
+  return <pre className="font-sans text-sm leading-relaxed whitespace-pre-wrap text-slate-700">{parts}</pre>;
+}
+
+function collectQuotes(d: CaseData) {
+  const ex = d.extraction;
+  if (!ex) return [];
+  return [
+    ...ex.flags.map((f) => f.quote),
+    ...ex.proposed.map((p) => p.quote),
+    ...d.record.map((r) => r.quote),
+  ].filter(Boolean);
+}
+
+const fmt = (s: string) => s.toLowerCase().replace(/_/g, " ");
+function age(dob: string) {
+  const b = new Date(dob);
+  const n = new Date();
+  return n.getFullYear() - b.getFullYear() - (n < new Date(n.getFullYear(), b.getMonth(), b.getDate()) ? 1 : 0);
+}

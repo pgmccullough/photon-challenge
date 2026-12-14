@@ -1,0 +1,12 @@
+@import "tailwindcss";
+/* Photon's tailwind adapter ships class strings inside the package: let Tailwind see them. */
+@source "../node_modules/@photonhealth/react/dist";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+html,
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
