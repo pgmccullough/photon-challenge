@@ -97,7 +97,7 @@ export default function Case({ loaderData }: Route.ComponentProps) {
         </div>
       </header>
 
-      {(status === "new" || running) && <RunPanel running={running} log={d.log} />}
+      <RunPanel status={status} log={d.log} />
 
       {d.error && (
         <div className="mb-6 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{d.error}</div>
@@ -290,16 +290,6 @@ export default function Case({ loaderData }: Route.ComponentProps) {
             )}
           </Section>
 
-          {!running && status !== "new" && (
-            <Section
-              title="Activity"
-              aside={
-                <RunAgainButton />
-              }
-            >
-              <Timeline log={d.log} running={false} />
-            </Section>
-          )}
         </div>
       </div>
     </main>
@@ -313,35 +303,54 @@ const ACTOR: Record<LogEntry["actor"], { label: string; className: string }> = {
   clinician: { label: "You", className: "bg-amber-100 text-amber-900" },
 };
 
-function RunPanel({ running, log }: { running: boolean; log: LogEntry[] }) {
+/** The agent's run, step by step. Live while it works; stays on the page afterwards (collapsible). */
+function RunPanel({ status, log }: { status: string; log: LogEntry[] }) {
   const fetcher = useFetcher();
   const starting = fetcher.state !== "idle";
+  const running = status === "processing";
+  const fresh = status === "new" && !running;
+  const start = log.length ? new Date(log[0].at).getTime() : 0;
+  // The run ends at the last entry written before the clinician's first action.
+  const firstHuman = log.findIndex((l) => l.actor === "clinician");
+  const runLog = firstHuman === -1 ? log : log.slice(0, firstHuman);
+  const runEnd = runLog.length ? new Date(runLog[runLog.length - 1].at).getTime() : start;
+  const stopped = status === "error";
+  const heading = fresh
+    ? "This intake hasn't been processed yet"
+    : running
+      ? "The agent is working on this intake"
+      : stopped
+        ? "The agent stopped"
+        : `Agent run · ${((runEnd - start) / 1000).toFixed(1)}s`;
+
   return (
-    <section className="mb-6 rounded-xl border border-indigo-200 bg-white p-5 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <details open className="group mb-6 rounded-xl border border-indigo-200 bg-white p-5 shadow-sm">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
-            {running ? "The agent is working on this intake" : "This intake hasn't been processed yet"}
+            {!fresh && <span className="mr-1 inline-block text-slate-400 transition group-open:rotate-90">▸</span>}
+            {heading}
           </h2>
           <p className="text-xs text-slate-500">
             Claude reads and suggests; the app makes every Photon call; nothing clinical is saved without an exact
             match or your confirmation.
           </p>
         </div>
-        {!running && (
+        {fresh && (
           <fetcher.Form method="post">
             <button name="intent" value="run" disabled={starting} className={btnPrimary}>
               {starting ? "Starting…" : "Run agent"}
             </button>
           </fetcher.Form>
         )}
-      </div>
-      {running && (
-        <div className="mt-4">
-          <Timeline log={log} running />
+        {!fresh && !running && <RunAgainButton />}
+      </summary>
+      {!fresh && (
+        <div className={`mt-4 ${running ? "" : "max-h-72 overflow-y-auto pr-2"}`}>
+          <Timeline log={log} running={running} />
         </div>
       )}
-    </section>
+    </details>
   );
 }
 
@@ -371,7 +380,6 @@ function Timeline({ log, running }: { log: LogEntry[]; running: boolean }) {
   }, [running]);
   if (!log.length) return <p className="text-sm text-slate-500">Starting…</p>;
   const start = new Date(log[0].at).getTime();
-  const last = new Date(log[log.length - 1].at).getTime();
   return (
     <div>
       <ol className="space-y-1.5 text-sm">
@@ -400,9 +408,6 @@ function Timeline({ log, running }: { log: LogEntry[]; running: boolean }) {
           );
         })}
       </ol>
-      {!running && log.length > 1 && (
-        <p className="mt-3 text-xs text-slate-400">{((last - start) / 1000).toFixed(1)}s from first to last step</p>
-      )}
     </div>
   );
 }
