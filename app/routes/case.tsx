@@ -87,7 +87,7 @@ export default function Case({ loaderData }: Route.ComponentProps) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <aside className="lg:sticky lg:top-6 lg:self-start">
-          <Section title="Patient's intake" aside={<span className="text-xs text-slate-400">hover a fact to find its source</span>}>
+          <Section title="Patient's intake" aside={<span className="text-xs text-slate-400">highlighted: text the agent used</span>}>
             <IntakeText text={intake.text} quotes={collectQuotes(d)} active={hoverQuote} />
           </Section>
         </aside>
@@ -109,7 +109,10 @@ export default function Case({ loaderData }: Route.ComponentProps) {
                       <Badge tone={f.severity === "stop" ? "red" : f.severity === "caution" ? "amber" : "slate"}>
                         {f.severity.toUpperCase()}
                       </Badge>
-                      <span className="text-slate-800">{f.text}</span>
+                      <div>
+                        <p className="text-slate-800">{f.text}</p>
+                        <SourceQuote quote={f.quote} />
+                      </div>
                     </div>
                     {f.severity !== "info" && <AckButton alertKey={`flag:${i}`} done={d.acknowledged.includes(`flag:${i}`)} />}
                   </li>
@@ -183,6 +186,7 @@ export default function Case({ loaderData }: Route.ComponentProps) {
                         <span className="font-medium text-slate-700">Why: </span>
                         {p.rationale}
                       </p>
+                      <SourceQuote quote={p.quote} />
                       {item && item.status !== "applied" && (
                         <div className="mt-3">
                           <ItemList items={[item]} onHover={setHoverQuote} />
@@ -319,6 +323,17 @@ function ItemList({ items, onHover }: { items: RecordItem[]; onHover: (q: string
   );
 }
 
+/** The patient's own words a fact came from, shown right under it. Hovering also highlights it in the intake. */
+function SourceQuote({ quote }: { quote: string }) {
+  if (!quote) return null;
+  return (
+    <p className="mt-0.5 text-xs text-slate-500">
+      <span className="text-slate-400">Patient wrote: </span>
+      <q className="italic">{quote}</q>
+    </p>
+  );
+}
+
 function RecordRow({ item }: { item: RecordItem }) {
   const fetcher = useFetcher();
   const busy = fetcher.state !== "idle";
@@ -328,10 +343,13 @@ function RecordRow({ item }: { item: RecordItem }) {
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <span className="w-20 shrink-0 text-xs uppercase tracking-wide text-slate-400">{item.kind}</span>
-          <span className="text-slate-900">“{item.label}”</span>
-          {item.resolved && item.resolved.displayName !== item.label && (
-            <span className="text-slate-500">→ {item.resolved.displayName}</span>
-          )}
+          <div>
+            <span className="text-slate-900">{item.label}</span>
+            {item.resolved && item.resolved.displayName !== item.label && (
+              <span className="text-slate-500"> → {item.resolved.displayName}</span>
+            )}
+            <SourceQuote quote={item.quote} />
+          </div>
         </div>
         {item.status === "applied" &&
           (item.resolved?.by === "agent-code" ? (
