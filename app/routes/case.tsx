@@ -85,7 +85,7 @@ export default function Case({ loaderData }: Route.ComponentProps) {
         <div className="mb-6 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{d.error}</div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <aside className="lg:sticky lg:top-6 lg:self-start">
           <Section title="Patient's intake" aside={<span className="text-xs text-slate-400">hover a fact to find its source</span>}>
             <IntakeText text={intake.text} quotes={collectQuotes(d)} active={hoverQuote} />
@@ -195,13 +195,26 @@ export default function Case({ loaderData }: Route.ComponentProps) {
                           </p>
                           {(draft.advisories ?? []).map((a, i) => (
                             <div key={i} className="flex items-start justify-between gap-4 rounded-lg border-2 border-rose-300 bg-rose-50 p-3 text-sm">
-                              <div>
+                              <div className="min-w-0 flex-1">
                                 <p className="font-semibold text-rose-800">Photon did not complete a safety check on this draft</p>
                                 <p className="text-rose-800">Photon: “{a}”</p>
                                 <p className="mt-1 text-xs text-rose-700">
                                   The empty alert list below is not a clean result. Check interactions yourself; the agent's
                                   flags above are not a substitute for screening.
                                 </p>
+                                {draft.evidence && (
+                                  <details className="mt-2">
+                                    <summary className="cursor-pointer text-xs font-medium text-rose-800 underline">
+                                      Show Photon's response
+                                    </summary>
+                                    <p className="mt-2 text-xs text-slate-600">
+                                      An integration that reads only <code>screeningAlerts</code> would show “no alerts” here.
+                                    </p>
+                                    <pre className="mt-1 rounded bg-slate-900 p-3 text-[11px] leading-snug whitespace-pre-wrap break-words text-slate-100">
+                                      {JSON.stringify({ prescription: { id: draft.rxId, screeningAlerts: draft.evidence.screeningAlerts }, changes: draft.evidence.changes }, null, 2)}
+                                    </pre>
+                                  </details>
+                                )}
                               </div>
                               <AckButton alertKey={`advisory:${p.key}:${i}`} done={d.acknowledged.includes(`advisory:${p.key}:${i}`)} />
                             </div>

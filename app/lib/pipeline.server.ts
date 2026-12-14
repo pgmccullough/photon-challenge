@@ -263,10 +263,13 @@ async function advance(intakeId: string, d: CaseData) {
         res.kind === "ok" ? res.changes.filter((c) => c.status !== "APPLIED").map((c) => c.reason).join("; ") : res.kind === "error" ? res.message : res.reason;
       throw new Error(`Photon could not draft ${item.label}: ${why}`);
     }
-    const advisories = res.changes
-      .filter((c) => c.severity !== "INFO" && c.status === "APPLIED" && c.reason)
-      .map((c) => c.reason!);
-    d.drafts.push({ key: rx.key, rxId: res.rx.id, name: res.rx.name, instructions: res.rx.instructions, dispense: res.rx.dispense, alerts: res.rx.alerts, advisories, signingState: res.rx.signingState });
+    const advisoryChanges = res.changes.filter((c) => c.severity !== "INFO" && c.status === "APPLIED" && c.reason);
+    const advisories = advisoryChanges.map((c) => c.reason!);
+    const evidence = {
+      screeningAlerts: res.rx.alerts,
+      changes: advisoryChanges.map(({ key, status, severity, category, reason }) => ({ key, status, severity, category, reason })),
+    };
+    d.drafts.push({ key: rx.key, rxId: res.rx.id, name: res.rx.name, instructions: res.rx.instructions, dispense: res.rx.dispense, alerts: res.rx.alerts, advisories, evidence, signingState: res.rx.signingState });
     log(d, "photon", `Drafted ${res.rx.name} (${res.rx.id}), ${res.rx.alerts.length} screening alerts`);
     for (const a of advisories) log(d, "photon", `Advisory on ${res.rx.id}: ${a}`);
   }

@@ -55,7 +55,11 @@ The record is completed **before** anything is drafted, so screening sees it.
   reflect a real safety check for this draft."* An integration that only reads `screeningAlerts` shows "no alerts"
   for a drug that was never checked. My first version did exactly that, on a patient taking clarithromycin and
   atorvastatin 40 mg with new leg aches. Suggestion: return `screeningAlerts: null` (or a screening status field)
-  when screening didn't run, so "clean" and "unchecked" can't look the same.
+  when screening didn't run, so "clean" and "unchecked" can't look the same. The review screen shows Photon's
+  response verbatim under the warning ("Show Photon's response").
+- **There are two kinds of empty.** A patient with no allergies or medications on file gets `screeningAlerts: []`
+  and no advisory at all: screening "ran" against nothing. The tool catches this from the record itself
+  (allergies or medications `NOT_DOCUMENTED`) and makes the clinician acknowledge it before signing.
 - **The docs and the API disagree on drug lookup.** The docs describe `prescription` without a patient as a safe
   lookup that creates nothing. In Neutron it's rejected with "patient is required", so a lookup has to name a
   patient, and an exact match then creates a draft.

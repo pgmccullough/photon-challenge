@@ -49,6 +49,8 @@ export type DraftRx = {
   // Advisories Photon attached to the draft, e.g. "screening could not be completed". These sit in
   // `changes`, not in `screeningAlerts`, so an empty alert list can hide them.
   advisories: string[];
+  // The parts of Photon's response that show this, verbatim, for the clinician (and a skeptical reviewer).
+  evidence?: { screeningAlerts: unknown[]; changes: unknown[] };
   signingState: string;
 };
 
