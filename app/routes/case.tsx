@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { Link, data, useFetcher } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, data, useFetcher, useRevalidator } from "react-router";
 import { PhotonOrderCard } from "~/components/PhotonEmbed";
 import { Badge, Section, StatusPill, btnGhost, btnPrimary } from "~/components/ui";
 import { intakeById } from "~/data/intakes";
-import { getCase } from "~/lib/db.server";
-import { acknowledge, chooseOption, choosePatient, confirmSent, skipItem } from "~/lib/pipeline.server";
+import { getCase, resetCase } from "~/lib/db.server";
+import { acknowledge, chooseOption, choosePatient, confirmSent, liveCase, processCase, skipItem } from "~/lib/pipeline.server";
 import { recordGaps, requiredAcks } from "~/lib/review";
-import type { CaseData, RecordItem } from "~/lib/types";
+import type { CaseData, LogEntry, RecordItem } from "~/lib/types";
 import type { Route } from "./+types/case";
 
 export const meta = ({ loaderData }: Route.MetaArgs) => [{ title: `${loaderData?.title ?? "Case"} · Photon challenge` }];
@@ -15,11 +15,14 @@ export async function loader({ params }: Route.LoaderArgs) {
   const intake = intakeById(params.intakeId);
   const row = await getCase(params.intakeId);
   if (!intake || !row) throw data("Not found", { status: 404 });
-  const p = row.data.extraction?.patient;
+  // While the agent works, read its in-memory progress so each step shows up as it happens.
+  const live = liveCase(params.intakeId);
+  const d = live ?? row.data;
+  const p = d.extraction?.patient;
   return {
     intake,
-    status: row.status,
-    data: row.data,
+    status: live ? ("processing" as const) : row.status,
+    data: d,
     title: p ? `${p.firstName} ${p.lastName}` : intake.id,
     photon: { clientId: process.env.VITE_PHOTON_APP_CLIENT_ID!, organization: process.env.PHOTON_ORG_ID || undefined },
   };
@@ -30,6 +33,12 @@ export async function action({ request, params }: Route.ActionArgs) {
   const id = params.intakeId;
   const s = (k: string) => String(f.get(k) ?? "");
   switch (f.get("intent")) {
+    case "run":
+      if (!liveCase(id)) {
+        await resetCase(id);
+        void processCase(id); // runs in the background; the page polls while it works
+      }
+      break;
     case "choose":
       await chooseOption(id, s("key"), s("value"));
       break;
@@ -56,6 +65,13 @@ export default function Case({ loaderData }: Route.ComponentProps) {
   const acks = requiredAcks(d);
   const outstanding = acks.filter((a) => !d.acknowledged.includes(a.key));
   const pendingChoices = d.record.filter((r) => r.status === "needs_choice");
+  const running = status === "processing";
+  const revalidator = useRevalidator();
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => revalidator.state === "idle" && revalidator.revalidate(), 800);
+    return () => clearInterval(t);
+  }, [running, revalidator]);
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-8">
@@ -80,6 +96,8 @@ export default function Case({ loaderData }: Route.ComponentProps) {
           <StatusPill status={status} />
         </div>
       </header>
+
+      {(status === "new" || running) && <RunPanel running={running} log={d.log} />}
 
       {d.error && (
         <div className="mb-6 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{d.error}</div>
@@ -272,22 +290,129 @@ export default function Case({ loaderData }: Route.ComponentProps) {
             )}
           </Section>
 
-          <Section title="Activity">
-            <ol className="space-y-1 text-xs">
-              {d.log.map((l, i) => (
-                <li key={i} className="flex gap-3">
-                  <span className="w-16 shrink-0 text-slate-400">
-                    {new Date(l.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}
-                  </span>
-                  <span className="w-16 shrink-0 font-medium text-slate-500">{l.actor}</span>
-                  <span className="text-slate-700">{l.text}</span>
-                </li>
-              ))}
-            </ol>
-          </Section>
+          {!running && status !== "new" && (
+            <Section
+              title="Activity"
+              aside={
+                <RunAgainButton />
+              }
+            >
+              <Timeline log={d.log} running={false} />
+            </Section>
+          )}
         </div>
       </div>
     </main>
+  );
+}
+
+const ACTOR: Record<LogEntry["actor"], { label: string; className: string }> = {
+  agent: { label: "Claude", className: "bg-indigo-100 text-indigo-800" },
+  app: { label: "App", className: "bg-slate-200 text-slate-700" },
+  photon: { label: "Photon", className: "bg-white text-slate-900 ring-1 ring-slate-400" },
+  clinician: { label: "You", className: "bg-amber-100 text-amber-900" },
+};
+
+function RunPanel({ running, log }: { running: boolean; log: LogEntry[] }) {
+  const fetcher = useFetcher();
+  const starting = fetcher.state !== "idle";
+  return (
+    <section className="mb-6 rounded-xl border border-indigo-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            {running ? "The agent is working on this intake" : "This intake hasn't been processed yet"}
+          </h2>
+          <p className="text-xs text-slate-500">
+            Claude reads and suggests; the app makes every Photon call; nothing clinical is saved without an exact
+            match or your confirmation.
+          </p>
+        </div>
+        {!running && (
+          <fetcher.Form method="post">
+            <button name="intent" value="run" disabled={starting} className={btnPrimary}>
+              {starting ? "Starting…" : "Run agent"}
+            </button>
+          </fetcher.Form>
+        )}
+      </div>
+      {running && (
+        <div className="mt-4">
+          <Timeline log={log} running />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RunAgainButton() {
+  const fetcher = useFetcher();
+  return (
+    <fetcher.Form
+      method="post"
+      onSubmit={(e) => {
+        if (!confirm("Run the agent again from the intake? Your choices on this case are cleared.")) e.preventDefault();
+      }}
+    >
+      <button name="intent" value="run" disabled={fetcher.state !== "idle"} className="text-xs text-slate-500 underline hover:text-slate-800">
+        Run agent again
+      </button>
+    </fetcher.Form>
+  );
+}
+
+/** Each step with who did it and how long it took. The newest step spins while the agent is still running. */
+function Timeline({ log, running }: { log: LogEntry[]; running: boolean }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => tick((n) => n + 1), 250);
+    return () => clearInterval(t);
+  }, [running]);
+  if (!log.length) return <p className="text-sm text-slate-500">Starting…</p>;
+  const start = new Date(log[0].at).getTime();
+  const last = new Date(log[log.length - 1].at).getTime();
+  return (
+    <div>
+      <ol className="space-y-1.5 text-sm">
+        {log.map((l, i) => {
+          const t = new Date(l.at).getTime();
+          const isLast = i === log.length - 1;
+          const started = l.text.endsWith("…");
+          const end = isLast ? (running ? Date.now() : t) : new Date(log[i + 1].at).getTime();
+          const active = running && isLast;
+          return (
+            <li key={i} className="flex items-start gap-3">
+              <span className="w-12 shrink-0 pt-0.5 text-right font-mono text-xs text-slate-400">
+                +{((t - start) / 1000).toFixed(1)}s
+              </span>
+              <span className={`w-16 shrink-0 rounded px-1.5 py-0.5 text-center text-xs font-medium ${ACTOR[l.actor].className}`}>
+                {ACTOR[l.actor].label}
+              </span>
+              <span className={`flex-1 ${started ? "text-slate-500" : "text-slate-800"}`}>
+                {active && <Spinner />}
+                {l.text}
+                {started && (active || end - t >= 300) && (
+                  <span className="ml-2 font-mono text-xs text-slate-400">{((end - t) / 1000).toFixed(1)}s</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {!running && log.length > 1 && (
+        <p className="mt-3 text-xs text-slate-400">{((last - start) / 1000).toFixed(1)}s from first to last step</p>
+      )}
+    </div>
+  );
+}
+
+function Spinner() {
+  return (
+    <span
+      aria-label="working"
+      className="mr-2 inline-block h-3 w-3 animate-spin rounded-full border-2 border-indigo-300 border-t-indigo-700 align-[-1px]"
+    />
   );
 }
 

@@ -77,7 +77,9 @@ export type Extraction = {
   questionsForClinician: string[];
 };
 
-export type LogEntry = { at: string; actor: "agent" | "photon" | "clinician"; text: string };
+// "agent" is Claude, "app" is this app's own code, "photon" is Photon's answer, "clinician" is the human.
+// An entry ending in "…" is a call that has started; the next entry is its result.
+export type LogEntry = { at: string; actor: "agent" | "app" | "photon" | "clinician"; text: string };
 
 export type CaseStatus =
   | "new"

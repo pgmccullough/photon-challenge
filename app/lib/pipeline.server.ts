@@ -10,8 +10,14 @@ import { autoPick, orderMutation, patientMutation, prescriptionMutation, type Ch
 import { emptyCaseData, type CaseData, type CaseStatus, type ItemKind, type RecordItem } from "./types";
 
 const now = () => new Date().toISOString();
-const log = (d: CaseData, actor: "agent" | "photon" | "clinician", text: string) =>
+const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+const log = (d: CaseData, actor: "agent" | "app" | "photon" | "clinician", text: string) =>
   d.log.push({ at: now(), actor, text });
+
+// The case being processed right now, kept in memory so the page can show each step as it happens.
+// (The database gets the case at the end of each phase; this is only for watching it work.)
+const live = new Map<string, CaseData>();
+export const liveCase = (intakeId: string) => live.get(intakeId);
 
 const LIST_FIELD: Record<Exclude<ItemKind, "treatment">, "allergies" | "medications" | "diagnoses"> = {
   allergy: "allergies",
@@ -81,6 +87,7 @@ async function recordEntry(
 
 async function recordByName(d: CaseData, item: RecordItem) {
   const field = LIST_FIELD[item.kind as Exclude<ItemKind, "treatment">];
+  log(d, "app", `Sending ${item.kind} "${item.label}" to Photon…`);
   const res = await patientMutation({
     id: d.patientId,
     clinical: { [field]: { add: [entryFor(item.kind, { name: item.label })] } },
@@ -94,6 +101,8 @@ async function recordByName(d: CaseData, item: RecordItem) {
   await applyChange(d, item, res.changes.find((c) => c.key.startsWith(`clinical.${field}`)));
   if (item.status === "applied" && item.resolved?.by === "photon" && !item.resolved.value)
     log(d, "photon", `Recorded ${item.kind}: ${item.label}`);
+  if (item.status === "needs_choice")
+    log(d, "photon", `"${item.label}" matches ${n(item.options?.length ?? 0, "catalog entry", "catalog entries")}. Not saved; a human must choose`);
 
   // Photon's own advice for a diagnosis name it can't find: send an ICD-10 code. The agent suggested one;
   // the code is shown on the row so the clinician can check it.
@@ -108,6 +117,7 @@ async function recordByName(d: CaseData, item: RecordItem) {
       log(d, "agent", `Photon had no diagnosis named "${item.label}"; recorded the agent's ICD-10 code ${code}`);
     }
   }
+  if (item.status === "rejected") log(d, "photon", `Not recorded: "${item.label}". ${item.photonReason ?? ""}`.trim());
 }
 
 async function markNone(d: CaseData, field: "allergies" | "medications" | "diagnoses") {
@@ -118,6 +128,7 @@ async function markNone(d: CaseData, field: "allergies" | "medications" | "diagn
 
 async function lookupTreatment(d: CaseData, item: RecordItem) {
   const rx = d.extraction!.proposed.find((p) => p.key === item.key.replace("treatment:", ""))!;
+  log(d, "app", `Looking up ${rx.drug} in Photon's drug catalog…`);
   const res = await prescriptionMutation({ patient: { id: d.patientId }, treatment: { name: rx.drug } });
   if (res.kind === "ok" && res.rx) {
     // An exact match drafted immediately. Keep the id; the sig and dispense are filled in at draft time.
@@ -127,6 +138,7 @@ async function lookupTreatment(d: CaseData, item: RecordItem) {
   }
   if (res.kind === "ok") {
     await applyChange(d, item, res.changes.find((c) => c.key === "treatment"));
+    log(d, "photon", item.status === "needs_choice" ? `${n(item.options?.length ?? 0, "catalog product matches", "catalog products match")} ${rx.drug}` : `No catalog match for ${rx.drug}`);
     return;
   }
   item.status = "rejected";
@@ -137,19 +149,23 @@ async function lookupTreatment(d: CaseData, item: RecordItem) {
 export async function processCase(intakeId: string) {
   const intake = intakeById(intakeId);
   if (!intake) throw new Error(`Unknown intake ${intakeId}`);
+  if (live.has(intakeId)) return; // already running
   const d = emptyCaseData();
-  await saveCase(intakeId, "processing", d);
+  live.set(intakeId, d);
   try {
-    log(d, "agent", "Reading the intake");
+    log(d, "app", "Started: sending the intake text to Claude");
+    await saveCase(intakeId, "processing", d);
+    log(d, "agent", "Claude is reading the intake…");
     const ex = await extractIntake(intake.text);
     d.extraction = ex;
     log(
       d,
       "agent",
-      `Extracted ${ex.allergies.length} allergies, ${ex.medications.length} medications, ${ex.conditions.length} conditions, ${ex.proposed.length} proposed prescriptions, ${ex.flags.length} flags`,
+      `Extracted ${n(ex.allergies.length, "allergy", "allergies")}, ${n(ex.medications.length, "medication", "medications")}, ${n(ex.conditions.length, "condition", "conditions")}, ${n(ex.proposed.length, "proposed prescription", "proposed prescriptions")}, ${n(ex.flags.length, "flag", "flags")}`,
     );
     await saveCase(intakeId, "processing", d);
 
+    log(d, "app", `Asking Photon to find or create ${ex.patient.firstName} ${ex.patient.lastName}…`);
     const p = await patientMutation({
       demographic: {
         name: { first: ex.patient.firstName, last: ex.patient.lastName },
@@ -174,8 +190,10 @@ export async function processCase(intakeId: string) {
     await continueWithPatient(intakeId, d);
   } catch (e) {
     d.error = e instanceof Error ? e.message : String(e);
-    log(d, "agent", `Stopped: ${d.error}`);
+    log(d, "app", `Stopped: ${d.error}`);
     await saveCase(intakeId, "error", d);
+  } finally {
+    live.delete(intakeId);
   }
 }
 
@@ -220,8 +238,9 @@ async function continueWithPatient(intakeId: string, d: CaseData) {
     };
   });
   if (requests.length) {
-    log(d, "agent", `Ranking Photon's options for ${requests.length} unresolved entries`);
+    log(d, "agent", `Claude is ranking Photon's options for ${requests.length} unresolved entries…`);
     const recs = await recommendOptions(requests);
+    log(d, "agent", `Suggested a match for ${[...recs.values()].filter(Boolean).length} of ${requests.length}, each with a reason. Nothing saved until you confirm`);
     for (const i of pending) {
       i.recommendation = recs.get(i.key) ?? null;
       // Show the suggestion first; the rest keep Photon's order.
@@ -235,6 +254,8 @@ async function continueWithPatient(intakeId: string, d: CaseData) {
 /** Drafts prescriptions and the order once nothing is waiting on the clinician. */
 async function advance(intakeId: string, d: CaseData) {
   if (d.record.some((i) => i.status === "needs_choice") || !d.patientId) {
+    const waiting = d.record.filter((i) => i.status === "needs_choice").length;
+    if (waiting) log(d, "app", `Waiting on you: ${n(waiting, "catalog match", "catalog matches")} to confirm before anything is drafted`);
     await saveCase(intakeId, "needs_review", d);
     return;
   }
@@ -247,6 +268,7 @@ async function advance(intakeId: string, d: CaseData) {
       instructions: rx.instructions,
       dispense: { quantity: rx.quantity, unit: rx.unit, daysSupply: rx.daysSupply, refillsAllowed: rx.refills },
     };
+    log(d, "app", `Asking Photon to draft ${item.resolved.displayName} and screen it against the record…`);
     let res = await prescriptionMutation(
       existing
         ? { id: existing, ...fields }
@@ -275,6 +297,7 @@ async function advance(intakeId: string, d: CaseData) {
   }
 
   if (d.drafts.length) {
+    log(d, "app", "Asking Photon to put the drafts in an order…");
     let o = await orderMutation(
       d.orderId
         ? { id: d.orderId, prescriptions: { add: d.drafts.map((x) => ({ id: x.rxId })) } }
@@ -288,6 +311,7 @@ async function advance(intakeId: string, d: CaseData) {
     d.orderId = o.id;
     d.orderAlerts = o.alerts;
     log(d, "photon", `Draft order ${o.id} ready for signature`);
+    log(d, "app", "Ready for your review. Prescribe unlocks once every warning is acknowledged");
   }
   await saveCase(intakeId, d.drafts.length ? "ready_to_sign" : "needs_review", d);
 }
@@ -309,7 +333,7 @@ async function withCase(intakeId: string, fn: (d: CaseData, status: CaseStatus) 
       await fn(d, row.status === "error" ? "needs_review" : row.status);
     } catch (e) {
       d.error = e instanceof Error ? e.message : String(e);
-      log(d, "agent", `Stopped: ${d.error}`);
+      log(d, "app", `Stopped: ${d.error}`);
       await saveCase(intakeId, "error", d);
     }
   });
