@@ -79,7 +79,16 @@ export type Extraction = {
 
 // "agent" is Claude, "app" is this app's own code, "photon" is Photon's answer, "clinician" is the human.
 // An entry ending in "…" is a call that has started; the next entry is its result.
-export type LogEntry = { at: string; actor: "agent" | "app" | "photon" | "clinician"; text: string };
+// One call to Claude or Photon, exactly as sent and received (minus credentials).
+export type ApiCall = { service: "claude" | "photon"; label: string; ms: number; sent: unknown; received: unknown };
+
+// `calls` are the API calls made since the previous entry, i.e. the calls this entry reports on.
+export type LogEntry = {
+  at: string;
+  actor: "agent" | "app" | "photon" | "clinician";
+  text: string;
+  calls?: ApiCall[];
+};
 
 export type CaseStatus =
   | "new"

@@ -7,12 +7,16 @@ import { intakeById } from "~/data/intakes";
 import { extractIntake, recommendOptions, type ChoiceRequest } from "./agent.server";
 import { getCase, saveCase } from "./db.server";
 import { autoPick, orderMutation, patientMutation, prescriptionMutation, type Change } from "./photon.server";
+import { takeCalls, withTrace } from "./trace.server";
 import { emptyCaseData, type CaseData, type CaseStatus, type ItemKind, type RecordItem } from "./types";
 
 const now = () => new Date().toISOString();
 const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-const log = (d: CaseData, actor: "agent" | "app" | "photon" | "clinician", text: string) =>
-  d.log.push({ at: now(), actor, text });
+// Each entry carries the Claude/Photon calls made since the previous one: the calls it reports on.
+const log = (d: CaseData, actor: "agent" | "app" | "photon" | "clinician", text: string) => {
+  const calls = takeCalls();
+  d.log.push({ at: now(), actor, text, ...(calls ? { calls } : {}) });
+};
 
 // The case being processed right now, kept in memory so the page can show each step as it happens.
 // (The database gets the case at the end of each phase; this is only for watching it work.)
@@ -134,6 +138,7 @@ async function lookupTreatment(d: CaseData, item: RecordItem) {
     // An exact match drafted immediately. Keep the id; the sig and dispense are filled in at draft time.
     item.status = "needs_choice";
     item.options = [{ displayName: res.rx.name, value: `existing:${res.rx.id}` }];
+    log(d, "photon", `Exact catalog match for ${rx.drug}: ${res.rx.name}`);
     return;
   }
   if (res.kind === "ok") {
@@ -146,7 +151,11 @@ async function lookupTreatment(d: CaseData, item: RecordItem) {
 }
 
 /** Runs the agent on a fresh case. Safe to call in the background. */
-export async function processCase(intakeId: string) {
+export function processCase(intakeId: string) {
+  return withTrace(() => runCase(intakeId));
+}
+
+async function runCase(intakeId: string) {
   const intake = intakeById(intakeId);
   if (!intake) throw new Error(`Unknown intake ${intakeId}`);
   if (live.has(intakeId)) return; // already running
@@ -324,7 +333,7 @@ const locks = new Map<string, Promise<unknown>>();
 
 async function withCase(intakeId: string, fn: (d: CaseData, status: CaseStatus) => Promise<void>) {
   const prev = locks.get(intakeId) ?? Promise.resolve();
-  const run = prev.catch(() => {}).then(async () => {
+  const run = prev.catch(() => {}).then(() => withTrace(async () => {
     const row = await getCase(intakeId);
     if (!row) throw new Error("Case not found");
     const d = row.data;
@@ -336,7 +345,7 @@ async function withCase(intakeId: string, fn: (d: CaseData, status: CaseStatus) 
       log(d, "app", `Stopped: ${d.error}`);
       await saveCase(intakeId, "error", d);
     }
-  });
+  }));
   locks.set(intakeId, run);
   return run;
 }

@@ -6,7 +6,7 @@ import { intakeById, intakeName } from "~/data/intakes";
 import { getCase, resetCase } from "~/lib/db.server";
 import { acknowledge, chooseOption, choosePatient, confirmSent, liveCase, processCase, skipItem } from "~/lib/pipeline.server";
 import { recordGaps, requiredAcks } from "~/lib/review";
-import type { CaseData, LogEntry, RecordItem } from "~/lib/types";
+import type { ApiCall, CaseData, LogEntry, RecordItem } from "~/lib/types";
 import type { Route } from "./+types/case";
 
 export const meta = ({ loaderData }: Route.MetaArgs) => [{ title: `${loaderData?.title ?? "Case"} · Photon challenge` }];
@@ -346,7 +346,7 @@ function RunPanel({ status, log }: { status: string; log: LogEntry[] }) {
         {!fresh && !running && <RunAgainButton />}
       </summary>
       {!fresh && (
-        <div className={`mt-4 ${running ? "" : "max-h-72 overflow-y-auto pr-2"}`}>
+        <div className={`mt-4 ${running ? "" : "max-h-[32rem] overflow-y-auto pr-2"}`}>
           <Timeline log={log} running={running} />
         </div>
       )}
@@ -397,17 +397,56 @@ function Timeline({ log, running }: { log: LogEntry[]; running: boolean }) {
               <span className={`w-16 shrink-0 rounded px-1.5 py-0.5 text-center text-xs font-medium ${ACTOR[l.actor].className}`}>
                 {ACTOR[l.actor].label}
               </span>
-              <span className={`flex-1 ${started ? "text-slate-500" : "text-slate-800"}`}>
+              <div className={`min-w-0 flex-1 ${started ? "text-slate-500" : "text-slate-800"}`}>
                 {active && <Spinner />}
                 {l.text}
                 {started && (active || end - t >= 300) && (
                   <span className="ml-2 font-mono text-xs text-slate-400">{((end - t) / 1000).toFixed(1)}s</span>
                 )}
-              </span>
+                {l.calls?.length ? <RawCalls calls={l.calls} /> : null}
+              </div>
             </li>
           );
         })}
       </ol>
+    </div>
+  );
+}
+
+/** The API calls behind a timeline entry, exactly as sent and received. */
+function RawCalls({ calls }: { calls: ApiCall[] }) {
+  return (
+    <details className="mt-1">
+      <summary className="cursor-pointer text-xs text-indigo-700 hover:underline">
+        Raw data · {calls.map((c) => (c.service === "claude" ? "Claude" : "Photon")).join(" + ")}
+      </summary>
+      <div className="mt-2 space-y-3">
+        {calls.map((c, i) => (
+          <div key={i} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <p className="font-mono text-xs text-slate-600">
+              {c.service === "claude" ? "Claude" : "Photon"} · {c.label} · {c.ms} ms
+            </p>
+            <div className="mt-2 grid gap-2 xl:grid-cols-2">
+              <JsonBlock title="Sent" value={c.sent} />
+              <JsonBlock title="Received" value={c.received} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function JsonBlock({ title, value }: { title: string; value: unknown }) {
+  // A GraphQL request reads better with its query as text, not one escaped JSON string.
+  const gql = !!value && typeof value === "object" && typeof (value as { query?: unknown }).query === "string";
+  const { query, ...rest } = (gql ? value : {}) as { query?: string };
+  const pre = "max-h-80 overflow-auto rounded bg-slate-900 p-2 text-[11px] leading-snug whitespace-pre-wrap break-words text-slate-100";
+  return (
+    <div className="min-w-0">
+      <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">{title}</p>
+      {gql && <pre className={`${pre} mb-1 text-sky-200`}>{query!.trim()}</pre>}
+      <pre className={pre}>{JSON.stringify(gql ? rest : value, null, 2)}</pre>
     </div>
   );
 }

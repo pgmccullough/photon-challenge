@@ -1,6 +1,7 @@
 // Photon Network (GraphQL) with a cached machine token. Machine tokens can sync patients and draft
 // prescriptions and orders, but can never sign: signing happens in Prescribe, in the browser.
 import type { Option } from "./types";
+import { traceCall } from "./trace.server";
 
 const ENV = {
   auth: "https://auth.neutron.health/oauth/token",
@@ -30,12 +31,16 @@ async function token() {
 }
 
 async function gql<T = any>(query: string, variables: Record<string, unknown>): Promise<T> {
+  const body = { query, variables: { ...variables, metadata: METADATA } };
+  const label = `POST ${ENV.graphql} · ${query.trim().match(/^(query|mutation)\s*\w*\s*(?:\([^)]*\))?\s*\{\s*(\w+)/)?.slice(1).join(" ") ?? "graphql"}`;
+  const started = Date.now();
   const res = await fetch(ENV.graphql, {
     method: "POST",
     headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables: { ...variables, metadata: METADATA } }),
+    body: JSON.stringify(body),
   });
   const json = await res.json();
+  traceCall({ service: "photon", label, ms: Date.now() - started, sent: body, received: json });
   if (json.errors?.length) throw new Error(`Photon: ${json.errors.map((e: any) => e.message).join("; ")}`);
   return json.data;
 }

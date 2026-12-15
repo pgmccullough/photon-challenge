@@ -4,6 +4,7 @@
 //  2. recommendOptions: when Photon returns several catalog matches, rank them and explain the pick.
 // Neither call writes to Photon or decides anything on its own: the pipeline sends Photon only what
 // the intake says, and every recommendation waits for a clinician's click.
+import { traceCall } from "./trace.server";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
@@ -70,14 +71,36 @@ Flags
 - "info": useful context.
 Keep flags specific and short. questionsForClinician: what the clinician may want to ask the patient before signing.`;
 
+/** Records a Claude call for the timeline: the request as sent, and the response's structured output. */
+function traceClaude(
+  label: string,
+  request: { model: string; max_tokens: number; output_config: { effort: string; format: { schema?: unknown } }; system: string; messages: unknown[] },
+  response: { id: string; stop_reason: string | null; usage: unknown; parsed_output?: unknown },
+  started: number,
+) {
+  traceCall({
+    service: "claude",
+    label: `POST /v1/messages · ${label}`,
+    ms: Date.now() - started,
+    sent: {
+      ...request,
+      output_config: { effort: request.output_config.effort, format: { type: "json_schema", schema: request.output_config.format.schema } },
+    },
+    received: { id: response.id, stop_reason: response.stop_reason, usage: response.usage, parsed_output: response.parsed_output },
+  });
+}
+
 export async function extractIntake(intakeText: string): Promise<Extraction> {
-  const response = await client.messages.parse({
+  const request = {
     model: MODEL,
     max_tokens: 16000,
-    output_config: { effort: "high", format: zodOutputFormat(ExtractionSchema) },
+    output_config: { effort: "high" as const, format: zodOutputFormat(ExtractionSchema) },
     system: EXTRACT_SYSTEM,
-    messages: [{ role: "user", content: `<intake>\n${intakeText}\n</intake>` }],
-  });
+    messages: [{ role: "user" as const, content: `<intake>\n${intakeText}\n</intake>` }],
+  };
+  const started = Date.now();
+  const response = await client.messages.parse(request);
+  traceClaude("extract facts", request, response, started);
   if (response.stop_reason === "refusal") throw new Error("The model declined to process this intake.");
   const out = response.parsed_output;
   if (!out) throw new Error("The model's extraction did not match the expected structure.");
@@ -115,13 +138,16 @@ A clinician sees every recommendation and confirms or overrides it.`;
 
 export async function recommendOptions(requests: ChoiceRequest[]) {
   if (requests.length === 0) return new Map<string, { value: string; why: string } | null>();
-  const response = await client.messages.parse({
+  const request = {
     model: MODEL,
     max_tokens: 16000,
-    output_config: { effort: "medium", format: zodOutputFormat(RecommendationSchema) },
+    output_config: { effort: "medium" as const, format: zodOutputFormat(RecommendationSchema) },
     system: RANK_SYSTEM,
-    messages: [{ role: "user", content: JSON.stringify(requests, null, 1) }],
-  });
+    messages: [{ role: "user" as const, content: JSON.stringify(requests, null, 1) }],
+  };
+  const started = Date.now();
+  const response = await client.messages.parse(request);
+  traceClaude("rank options", request, response, started);
   const result = new Map<string, { value: string; why: string } | null>();
   for (const r of response.parsed_output?.recommendations ?? []) {
     const req = requests.find((q) => q.key === r.key);
